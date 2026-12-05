@@ -1,0 +1,40 @@
+Commit: 1b65a7be607f385841d300a1616b65c5e3b3ed92 (clean checkout)
+Date: 2026-12-05
+Node 20.19.6, PostgreSQL 18.3, disposable local database
+
+npm test
+# tests 530
+# pass 530
+# fail 0
+# skipped 0
+
+npm run test:browser
+# tests 5
+# pass 5
+# fail 0
+# skipped 0
+
+npm run test:reliability
+# tests 16
+# pass 16
+# fail 0
+# skipped 0
+ok 1 - reliability scenario: normal-payment
+ok 2 - reliability scenario: lost-response
+ok 3 - reliability scenario: contention
+ok 4 - reliability scenario: crash
+ok 5 - controls: missing, forged and expired authorizations post nothing and release a hold once
+ok 6 - controls: execution racing expiry has one outcome and strands no hold
+ok 7 - controls: amount, balance, currency, lifetime and receiver boundaries
+ok 8 - controls: other users and expired sessions cannot read or move a payer's money; logs hold no secrets
+ok 9 - controls: a payment is traceable, its records resist edits and tampering is detected
+ok 10 - controls: reconciliation reports seeded wallet, reservation, ledger and event mismatches
+ok 11 - controls: a worker killed after sending redelivers and an idempotent consumer applies once
+ok 12 - controls: concurrent payments reconcile while delivery times out and recovers
+ok 13 - controls: offline sync settles good items, rejects bad ones individually and never double-posts
+ok 14 - controls: each wallet has its own idempotency keys while replay stays stable
+ok 15 - controls: wallet totals follow the ledger, backfill on upgrade and resist direct edits
+ok 16 - controls: event retention removes only old delivered progress notifications
+
+npm audit
+found 0 vulnerabilities

@@ -107,7 +107,7 @@ This is an effectively-once internal financial effect, not a promise of exactly-
 
 Rail preserves its original offline-aware scope. A privileged service can issue a bounded token while online; later synchronization validates wallet, device, currency, token headroom and stored authorization before posting a payment. Token reservations/finalization share the financial transaction and cannot be refunded repeatedly through rollback.
 
-The important boundary: **a token is not a blanket permission to spend, and an offline attempt is not confirmed settlement.** Exact payment authorizations must already exist and remain usable. Sync accepts offline channels only, checks the outer device binding, and processes items in order with individual outcomes rather than one all-or-nothing batch commit.
+The important boundary: **a token is not a blanket permission to spend, and an offline attempt is not confirmed settlement.** Exact payment authorizations must already exist and remain usable. Sync accepts offline channels only, checks the outer device binding, and processes items in order with individual outcomes rather than one all-or-nothing batch commit. An authorization lasts five minutes unless the sender requests `ttlSeconds` (up to four days) when authorizing; funds stay held for that period. See the [payment reliability record](payment-reliability.md).
 
 `nfc`, `ble` and `qr` are supported transaction channel values. This repository does not implement mobile transport, secure device storage, hardware attestation or a protocol proving final settlement while both devices are disconnected. Device-ID matching is a backend binding, not proof that a physical device is uncompromised. There is no NPCI, USSD, IVR or bank connector.
 

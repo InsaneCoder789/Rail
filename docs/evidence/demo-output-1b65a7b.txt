@@ -1,0 +1,196 @@
+Command: npm run demo:reliability
+Commit: 1b65a7be607f385841d300a1616b65c5e3b3ed92 (clean checkout)
+Date: 2026-12-05
+Node 20.19.6, PostgreSQL 18.3, synthetic wallets, no external settlement
+
+## normal-payment
+before: wallets {"payer":{"balance":100000,"reserved":0},"merchant":{"balance":0,"reserved":0},"merchant_b":{"balance":0,"reserved":0}} ledger [] completion events 0
+held: wallets {"payer":{"balance":75000,"reserved":25000},"merchant":{"balance":0,"reserved":0},"merchant_b":{"balance":0,"reserved":0}} ledger [] completion events 0
+after: wallets {"payer":{"balance":75000,"reserved":0},"merchant":{"balance":25000,"reserved":0},"merchant_b":{"balance":0,"reserved":0}} ledger ["credit:merchant:25000","debit:payer:25000"] completion events 1
+PASS  authorization moves INR 250 from available to reserved
+      expected {"balance":75000,"reserved":25000}
+      observed {"balance":75000,"reserved":25000}
+PASS  authorization posts nothing
+      expected 0
+      observed 0
+PASS  execute response
+      expected [200,"accepted"]
+      observed [200,"accepted"]
+PASS  wallets
+      expected {"payer":{"balance":75000,"reserved":0},"merchant":{"balance":25000,"reserved":0}}
+      observed {"payer":{"balance":75000,"reserved":0},"merchant":{"balance":25000,"reserved":0}}
+PASS  authorization status
+      expected {"used":1}
+      observed {"used":1}
+PASS  one balanced ledger pair
+      expected ["credit:merchant:25000","debit:payer:25000"]
+      observed ["credit:merchant:25000","debit:payer:25000"]
+PASS  one completion event
+      expected 1
+      observed 1
+PASS  reconciliation findings
+      expected 0
+      observed 0
+
+## lost-response
+before: wallets {"payer":{"balance":100000,"reserved":0},"merchant":{"balance":0,"reserved":0},"merchant_b":{"balance":0,"reserved":0}} ledger [] completion events 0
+committed: wallets {"payer":{"balance":75000,"reserved":0},"merchant":{"balance":25000,"reserved":0},"merchant_b":{"balance":0,"reserved":0}} ledger ["credit:merchant:25000","debit:payer:25000"] completion events 1
+retried: wallets {"payer":{"balance":75000,"reserved":0},"merchant":{"balance":25000,"reserved":0},"merchant_b":{"balance":0,"reserved":0}} ledger ["credit:merchant:25000","debit:payer:25000"] completion events 1
+rejected: wallets {"payer":{"balance":45000,"reserved":30000},"merchant":{"balance":25000,"reserved":0},"merchant_b":{"balance":0,"reserved":0}} ledger ["credit:merchant:25000","debit:payer:25000"] completion events 1
+PASS  client sees no first response
+      expected "response lost"
+      observed "response lost"
+PASS  the payment had already committed
+      expected {"payer":{"balance":75000,"reserved":0},"merchant":{"balance":25000,"reserved":0}}
+      observed {"payer":{"balance":75000,"reserved":0},"merchant":{"balance":25000,"reserved":0}}
+PASS  retry after restart resolves the original
+      expected [200,"accepted","leg_pay_lost_0001"]
+      observed [200,"accepted","leg_pay_lost_0001"]
+PASS  retry changes no row
+      expected {"wallets":{"payer":{"balance":75000,"reserved":0},"merchant":{"balance":25000,"reserved":0},"merchant_b":{"balance":0,"reserved":0}},"authorizations":{"used":1},"ledger":[{"txId":"pay_lost_0001","type":"debit","amount":25000,"wallet":"payer"},{"txId":"pay_lost_0001","type":"credit","amount":25000,"wallet":"merchant"}],"executions":1,"completionEvents":1}
+      observed {"wallets":{"payer":{"balance":75000,"reserved":0},"merchant":{"balance":25000,"reserved":0},"merchant_b":{"balance":0,"reserved":0}},"authorizations":{"used":1},"ledger":[{"txId":"pay_lost_0001","type":"debit","amount":25000,"wallet":"payer"},{"txId":"pay_lost_0001","type":"credit","amount":25000,"wallet":"merchant"}],"executions":1,"completionEvents":1}
+PASS  five concurrent retries all resolve
+      expected [200,200,200,200,200]
+      observed [200,200,200,200,200]
+PASS  posted balance, no leftover reservation
+      expected {"payer":{"balance":75000,"reserved":0},"merchant":{"balance":25000,"reserved":0}}
+      observed {"payer":{"balance":75000,"reserved":0},"merchant":{"balance":25000,"reserved":0}}
+PASS  one balanced ledger pair
+      expected ["credit:merchant:25000","debit:payer:25000"]
+      observed ["credit:merchant:25000","debit:payer:25000"]
+PASS  same key, same authorization, changed amount
+      expected [401,"auth_txn_mismatch"]
+      observed [401,"auth_txn_mismatch"]
+PASS  same key, separately authorized different amount
+      expected [409,"idempotency_key_reused"]
+      observed [409,"idempotency_key_reused"]
+PASS  same authorization, new key
+      expected [409,"payment_already_executed"]
+      observed [409,"payment_already_executed"]
+PASS  rejections post nothing further
+      expected ["credit:merchant:25000","debit:payer:25000"]
+      observed ["credit:merchant:25000","debit:payer:25000"]
+PASS  the second authorization only holds funds until used or expired
+      expected {"balance":45000,"reserved":30000}
+      observed {"balance":45000,"reserved":30000}
+PASS  completion event delivered twice
+      expected 2
+      observed 2
+PASS  consumer effect applied once
+      expected 1
+      observed 1
+PASS  redelivery changes no money
+      expected {"payer":{"balance":45000,"reserved":30000},"merchant":{"balance":25000,"reserved":0},"merchant_b":{"balance":0,"reserved":0}}
+      observed {"payer":{"balance":45000,"reserved":30000},"merchant":{"balance":25000,"reserved":0},"merchant_b":{"balance":0,"reserved":0}}
+
+## contention
+two INR 750 payments: wallets {"payer":{"balance":25000,"reserved":0},"merchant":{"balance":75000,"reserved":0},"merchant_b":{"balance":0,"reserved":0}} ledger ["credit:merchant:75000","debit:payer:75000"] completion events 1
+two INR 400 payments: wallets {"payer":{"balance":20000,"reserved":0},"merchant":{"balance":40000,"reserved":0},"merchant_b":{"balance":40000,"reserved":0}} ledger ["credit:merchant:40000","credit:merchant_b:40000","debit:payer:40000","debit:payer:40000"] completion events 2
+PASS  two INR 750 payments: outcomes
+      expected ["200:accepted","409:insufficient_funds"]
+      observed ["200:accepted","409:insufficient_funds"]
+PASS  two INR 750 payments: payer wallet
+      expected {"balance":25000,"reserved":0}
+      observed {"balance":25000,"reserved":0}
+PASS  two INR 750 payments: ledger entries, executions, events
+      expected [2,1,1]
+      observed [2,1,1]
+PASS  two INR 750 payments: reconciliation findings
+      expected 0
+      observed 0
+PASS  two INR 400 payments: outcomes
+      expected ["200:accepted","200:accepted"]
+      observed ["200:accepted","200:accepted"]
+PASS  two INR 400 payments: payer wallet
+      expected {"balance":20000,"reserved":0}
+      observed {"balance":20000,"reserved":0}
+PASS  two INR 400 payments: ledger entries, executions, events
+      expected [4,2,2]
+      observed [4,2,2]
+PASS  two INR 400 payments: reconciliation findings
+      expected 0
+      observed 0
+
+## crash
+after-wallet-debit: wallets {"payer":{"balance":75000,"reserved":25000},"merchant":{"balance":0,"reserved":0},"merchant_b":{"balance":0,"reserved":0}} ledger [] completion events 0
+after-ledger: wallets {"payer":{"balance":75000,"reserved":25000},"merchant":{"balance":0,"reserved":0},"merchant_b":{"balance":0,"reserved":0}} ledger [] completion events 0
+after-outbox: wallets {"payer":{"balance":75000,"reserved":25000},"merchant":{"balance":0,"reserved":0},"merchant_b":{"balance":0,"reserved":0}} ledger [] completion events 0
+before-commit: wallets {"payer":{"balance":75000,"reserved":25000},"merchant":{"balance":0,"reserved":0},"merchant_b":{"balance":0,"reserved":0}} ledger [] completion events 0
+after-commit: wallets {"payer":{"balance":75000,"reserved":0},"merchant":{"balance":25000,"reserved":0},"merchant_b":{"balance":0,"reserved":0}} ledger ["credit:merchant:25000","debit:payer:25000"] completion events 1
+PASS  after-wallet-debit: process was killed
+      expected "SIGKILL"
+      observed "SIGKILL"
+PASS  after-wallet-debit: no partial execution effect
+      expected {"wallets":{"payer":{"balance":75000,"reserved":25000},"merchant":{"balance":0,"reserved":0},"merchant_b":{"balance":0,"reserved":0}},"authorizations":{"issued":1},"ledger":[],"executions":0,"completionEvents":0}
+      observed {"wallets":{"payer":{"balance":75000,"reserved":25000},"merchant":{"balance":0,"reserved":0},"merchant_b":{"balance":0,"reserved":0}},"authorizations":{"issued":1},"ledger":[],"executions":0,"completionEvents":0}
+PASS  after-wallet-debit: retry outcome
+      expected [200,"accepted"]
+      observed [200,"accepted"]
+PASS  after-wallet-debit: final wallets
+      expected {"payer":{"balance":75000,"reserved":0},"merchant":{"balance":25000,"reserved":0}}
+      observed {"payer":{"balance":75000,"reserved":0},"merchant":{"balance":25000,"reserved":0}}
+PASS  after-wallet-debit: ledger, executions, events
+      expected [["credit:merchant:25000","debit:payer:25000"],1,1]
+      observed [["credit:merchant:25000","debit:payer:25000"],1,1]
+PASS  after-ledger: process was killed
+      expected "SIGKILL"
+      observed "SIGKILL"
+PASS  after-ledger: no partial execution effect
+      expected {"wallets":{"payer":{"balance":75000,"reserved":25000},"merchant":{"balance":0,"reserved":0},"merchant_b":{"balance":0,"reserved":0}},"authorizations":{"issued":1},"ledger":[],"executions":0,"completionEvents":0}
+      observed {"wallets":{"payer":{"balance":75000,"reserved":25000},"merchant":{"balance":0,"reserved":0},"merchant_b":{"balance":0,"reserved":0}},"authorizations":{"issued":1},"ledger":[],"executions":0,"completionEvents":0}
+PASS  after-ledger: retry outcome
+      expected [200,"accepted"]
+      observed [200,"accepted"]
+PASS  after-ledger: final wallets
+      expected {"payer":{"balance":75000,"reserved":0},"merchant":{"balance":25000,"reserved":0}}
+      observed {"payer":{"balance":75000,"reserved":0},"merchant":{"balance":25000,"reserved":0}}
+PASS  after-ledger: ledger, executions, events
+      expected [["credit:merchant:25000","debit:payer:25000"],1,1]
+      observed [["credit:merchant:25000","debit:payer:25000"],1,1]
+PASS  after-outbox: process was killed
+      expected "SIGKILL"
+      observed "SIGKILL"
+PASS  after-outbox: no partial execution effect
+      expected {"wallets":{"payer":{"balance":75000,"reserved":25000},"merchant":{"balance":0,"reserved":0},"merchant_b":{"balance":0,"reserved":0}},"authorizations":{"issued":1},"ledger":[],"executions":0,"completionEvents":0}
+      observed {"wallets":{"payer":{"balance":75000,"reserved":25000},"merchant":{"balance":0,"reserved":0},"merchant_b":{"balance":0,"reserved":0}},"authorizations":{"issued":1},"ledger":[],"executions":0,"completionEvents":0}
+PASS  after-outbox: retry outcome
+      expected [200,"accepted"]
+      observed [200,"accepted"]
+PASS  after-outbox: final wallets
+      expected {"payer":{"balance":75000,"reserved":0},"merchant":{"balance":25000,"reserved":0}}
+      observed {"payer":{"balance":75000,"reserved":0},"merchant":{"balance":25000,"reserved":0}}
+PASS  after-outbox: ledger, executions, events
+      expected [["credit:merchant:25000","debit:payer:25000"],1,1]
+      observed [["credit:merchant:25000","debit:payer:25000"],1,1]
+PASS  before-commit: process was killed
+      expected "SIGKILL"
+      observed "SIGKILL"
+PASS  before-commit: no partial execution effect
+      expected {"wallets":{"payer":{"balance":75000,"reserved":25000},"merchant":{"balance":0,"reserved":0},"merchant_b":{"balance":0,"reserved":0}},"authorizations":{"issued":1},"ledger":[],"executions":0,"completionEvents":0}
+      observed {"wallets":{"payer":{"balance":75000,"reserved":25000},"merchant":{"balance":0,"reserved":0},"merchant_b":{"balance":0,"reserved":0}},"authorizations":{"issued":1},"ledger":[],"executions":0,"completionEvents":0}
+PASS  before-commit: retry outcome
+      expected [200,"accepted"]
+      observed [200,"accepted"]
+PASS  before-commit: final wallets
+      expected {"payer":{"balance":75000,"reserved":0},"merchant":{"balance":25000,"reserved":0}}
+      observed {"payer":{"balance":75000,"reserved":0},"merchant":{"balance":25000,"reserved":0}}
+PASS  before-commit: ledger, executions, events
+      expected [["credit:merchant:25000","debit:payer:25000"],1,1]
+      observed [["credit:merchant:25000","debit:payer:25000"],1,1]
+PASS  after-commit: process was killed
+      expected "SIGKILL"
+      observed "SIGKILL"
+PASS  after-commit: the commit survived
+      expected {"payer":{"balance":75000,"reserved":0},"merchant":{"balance":25000,"reserved":0}}
+      observed {"payer":{"balance":75000,"reserved":0},"merchant":{"balance":25000,"reserved":0}}
+PASS  after-commit: retry outcome
+      expected [200,"accepted"]
+      observed [200,"accepted"]
+PASS  after-commit: final wallets
+      expected {"payer":{"balance":75000,"reserved":0},"merchant":{"balance":25000,"reserved":0}}
+      observed {"payer":{"balance":75000,"reserved":0},"merchant":{"balance":25000,"reserved":0}}
+PASS  after-commit: ledger, executions, events
+      expected [["credit:merchant:25000","debit:payer:25000"],1,1]
+      observed [["credit:merchant:25000","debit:payer:25000"],1,1]
+
+56/56 checks passed. Synthetic wallets; no external settlement.

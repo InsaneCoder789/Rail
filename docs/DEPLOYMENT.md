@@ -1,5 +1,7 @@
 # Rail Deployment
 
+> **Upgrade note:** the next migration builds running wallet totals from the ledger while briefly blocking ledger writes, so run `npm run migrate` as a release step. `RAIL_EVENT_RETENTION_DAYS` optionally prunes old delivered progress events during `npm run authorizations:sweep`. See the [payment reliability record](payment-reliability.md).
+
 Rail can run locally as a long-lived Node.js process or as a Vercel serverless API. The Vercel entry point is `api/index.ts`; it reuses the same request routing and business logic as the local server.
 
 ## Architecture
