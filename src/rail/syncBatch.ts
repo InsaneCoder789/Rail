@@ -1,5 +1,7 @@
 import type { PaymentTransaction, PipelineResult } from "../domain/types.js";
 import type { PaymentPipelineEngine } from "../pipeline/engine.js";
+import { PipelineError } from "../pipeline/errors.js";
+import { RequestError } from "../server/http.js";
 
 export interface SyncItemResult {
   readonly txId: string;
@@ -15,14 +17,17 @@ export interface SyncItemResult {
 export async function processSyncBatch(
   engine: PaymentPipelineEngine,
   transactions: PaymentTransaction[],
+  prepare?: (txn: PaymentTransaction) => Promise<void>,
 ): Promise<SyncItemResult[]> {
   const out: SyncItemResult[] = [];
   for (const txn of transactions) {
     try {
-      const result = await engine.execute(txn);
+      await prepare?.(txn);
+      const result = await engine.execute(txn, undefined, prepare ? { method: "offline_sync_service", deviceId: txn.deviceId! } : undefined);
       out.push({ txId: txn.txId, result });
     } catch (err) {
-      const error = err instanceof Error ? err.message : String(err);
+      // Stable codes only: raw database messages must not reach the caller.
+      const error = err instanceof PipelineError || err instanceof RequestError ? err.code : "internal_error";
       out.push({ txId: txn.txId, error });
     }
   }

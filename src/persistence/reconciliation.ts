@@ -3,7 +3,7 @@ import type { Pool, PoolClient } from "pg";
 export interface ReconciliationIssue {
   readonly type: "unbalanced_ledger" | "invalid_wallet_reservation" | "orphan_authorization_usage"
     | "missing_opening_balance" | "wallet_balance_mismatch" | "wallet_currency_mismatch"
-    | "incomplete_payment" | "authorization_ledger_mismatch" | "scan_truncated";
+    | "incomplete_payment" | "authorization_ledger_mismatch" | "missing_payment_event" | "scan_truncated";
   readonly txId?: string;
   readonly walletId?: string;
   readonly detail: string;
@@ -98,13 +98,27 @@ async function accountingTransaction<T>(pool: Pool, readOnly: boolean, work: (cl
   }
 }
 
+// Payments that required risk observation postdate transactional events; older rows are not judged.
+// A payment and its event commit together, so this single statement is coherent on its own.
+const EVENT_CHECK = `
+SELECT 'missing_payment_event' AS type, execution.tx_id AS "txId", NULL::text AS "walletId",
+  'expected exactly one completion event, found ' || COUNT(event.id) AS detail
+FROM rail_payment_executions execution
+LEFT JOIN outbox event ON event.type = 'payments.ledger_posted' AND event.payload->>'txId' = execution.tx_id
+WHERE execution.risk_required GROUP BY execution.tx_id HAVING COUNT(event.id) <> 1
+ORDER BY execution.tx_id LIMIT $1`;
+
 /** Reports anomalies; never repairs or guesses a historical opening balance. */
 export async function findReconciliationIssues(pool: Pool, limit = 1000): Promise<ReconciliationIssue[]> {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 10000) throw new Error("invalid_reconciliation_limit");
   return accountingTransaction(pool, true, async client => {
     const result = await client.query<ReconciliationIssue>(CHECKS, [limit + 1, null, false]);
-    const issues = result.rows.slice(0, limit);
-    if (result.rows.length > limit) issues.push({ type: "scan_truncated", detail: `more than ${limit} issues; report is incomplete` });
+    const rows = result.rows;
+    if ((await client.query("SELECT to_regclass('outbox') IS NOT NULL AS present")).rows[0].present) {
+      rows.push(...(await client.query<ReconciliationIssue>(EVENT_CHECK, [limit + 1])).rows);
+    }
+    const issues = rows.slice(0, limit);
+    if (rows.length > limit) issues.push({ type: "scan_truncated", detail: `more than ${limit} issues; report is incomplete` });
     return issues;
   });
 }

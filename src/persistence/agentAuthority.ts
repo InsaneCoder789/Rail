@@ -854,11 +854,12 @@ export class AgentAuthorityStore {
       if (wallets.rowCount !== 2 || wallets.rows.some(row => row.currency !== intent.currency)) throw new RequestError(409, "mandate_currency_changed", "wallet currency no longer matches mandate");
       if (BigInt(wallets.rows.find(row => row.wallet_id === intent.owner_wallet_id).balance) < BigInt(intent.amount_minor)) throw new RequestError(409, "insufficient_funds", "insufficient available wallet funds");
       const auth = await createAuthorizationInTransaction({ txId: `rail_agent:${intentId}`, senderWalletId: intent.owner_wallet_id,
-        receiverWalletId: intent.receiver_wallet_id, amountMinor: Number(intent.amount_minor), currency: intent.currency }, client, { cleanupExpired: false });
+        receiverWalletId: intent.receiver_wallet_id, amountMinor: Number(intent.amount_minor), currency: intent.currency }, client, { cleanupExpired: false, actor: { method: "agent_intent", agentId: String(agent.agent_id), credentialId: agent.credentialId } });
       const payment: PaymentTransaction = { txId: auth.txId, idempotencyKey: `rail_agent_intent:${intentId}`, authorizationId: auth.authId,
         senderWalletId: intent.owner_wallet_id, receiverWalletId: intent.receiver_wallet_id, amountMinor: Number(intent.amount_minor),
         currency: intent.currency, channel: "online", createdAt: date(intent.created_at) };
-      const result = await this.engine!.executeInTransaction({ ...payment, paymentSignature: signTransactionHmac(payment, signingSecret) }, client);
+      const result = await this.engine!.executeInTransaction({ ...payment, paymentSignature: signTransactionHmac(payment, signingSecret) }, client,
+        { method: "agent_intent", agentId: String(agent.agent_id), credentialId: agent.credentialId });
       if (result.status !== "accepted") throw new Error("agent_payment_not_accepted");
       // Recheck live deadlines after waiting for financial locks and running the engine.
       await this.credentialForMutation(client, token, true, admission, { method: "POST", path: `/v2/agent/intents/${intentId}/execute`, value: proofValue }, false);

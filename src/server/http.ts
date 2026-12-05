@@ -278,6 +278,9 @@ export function toErrorResponse(
   if (err instanceof PipelineError) {
     if (err.code === "OWNER_RECOVERY_PENDING") return { status: 403, body: { error: "recovery_enrollment_required" } };
     if (err.code === "WALLET_CREDENTIAL_REVOKED") return { status: 401, body: { error: "invalid_credentials" } };
+    if (err.code === "INSUFFICIENT_FUNDS") return { status: 409, body: { error: "insufficient_funds" } };
+    if (err.code === "WALLET_NOT_FOUND") return { status: 404, body: { error: "wallet_not_found" } };
+    if (["RECEIVER_NOT_FOUND", "WALLET_CURRENCY_MISMATCH"].includes(err.code)) return { status: 422, body: { error: err.code.toLowerCase() } };
     const conflicts = ["IDEMPOTENCY_KEY_REUSED", "PAYMENT_ALREADY_EXECUTED", "AUTH_NOT_EXECUTABLE", "COMMITTED_PAYMENT_MISMATCH",
       "unknown_or_expired_token", "token_expired", "token_revoked", "wallet_mismatch", "device_mismatch", "currency_mismatch", "insufficient_token_headroom"];
     if (conflicts.includes(err.code)) return { status: 409, body: { error: err.code.toLowerCase() } };

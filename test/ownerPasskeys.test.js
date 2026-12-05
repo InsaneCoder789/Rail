@@ -719,16 +719,22 @@ async function stripeQueuedFixture(work, fault = "none", enabled = true) {
             capture_method: "automatic", confirmation_method: "automatic", on_behalf_of: null, transfer_data: null,
             application_fee_amount: null, metadata: params.metadata, status: "succeeded" };
           await f.pool.query("INSERT INTO stripe_test_effects VALUES($1,$2::jsonb) ON CONFLICT DO NOTHING", [proposal.operationId, JSON.stringify(intent)]);
+          if (fault === "declined") {
+            await f.pool.query(`UPDATE stripe_test_effects SET intent=intent||'{"status":"requires_payment_method","amount_received":0}'::jsonb`);
+            throw new Error("mock_stripe_card_declined");
+          }
           if (fault === "lose_reply") throw new Error("mock_stripe_reply_lost");
           return (await f.pool.query("SELECT intent FROM stripe_test_effects WHERE operation_id=$1", [proposal.operationId])).rows[0].intent;
         },
         list: async () => ({ data: (await f.pool.query("SELECT intent FROM stripe_test_effects")).rows.map(row => row.intent), has_more: false }),
-        retrieve: async id => (await f.pool.query("SELECT intent FROM stripe_test_effects WHERE intent->>'id'=$1", [id])).rows[0].intent
+        retrieve: async id => (await f.pool.query("SELECT intent FROM stripe_test_effects WHERE intent->>'id'=$1", [id])).rows[0].intent,
+        cancel: async id => (await f.pool.query(`UPDATE stripe_test_effects SET intent=jsonb_set(intent,'{status}','"canceled"')
+          WHERE intent->>'id'=$1 RETURNING intent`, [id])).rows[0].intent
       } };
     const adapter = () => new StripeTestProvider({ secretKey: `sk_test_${"a".repeat(32)}`, accountId: "acct_fixture",
       instruments: [{ ownerWalletId: f.owner.walletId, paymentMethodId: "pm_fixture", customerId: "cus_fixture" }] }, client);
     const targets = new ProviderTargetRegistry(JSON.stringify([target]));
-    const drain = (provider = adapter()) => dispatchProviderBatch(f.pool, targets, provider, { evidence: f.authority, batchSize: 1 });
+    const drain = (provider = adapter(), options = {}) => dispatchProviderBatch(f.pool, targets, provider, { evidence: f.authority, batchSize: 1, ...options });
     const queue = () => f.http("POST", `/v2/agent/provider-payments/${proposal.operationId}/execute`, { requestFingerprint: proposal.requestFingerprint }, { signed: true });
     const ready = () => f.pool.query("UPDATE outbox SET next_attempt_at=clock_timestamp()-interval '1 second' WHERE provider_operation_id IS NOT NULL");
     const state = async () => (await f.pool.query(`SELECT payment.status,budget.reserved_budget_minor,budget.spent_budget_minor
@@ -2280,4 +2286,42 @@ test("financial work revalidates an ingress credential snapshot after recovery a
     assert.equal((await engine.execute(txn, fresh)).status, "accepted");
     assert.equal((await pool.query("SELECT * FROM ledger_entries")).rowCount, 2);
   }, 1000);
+});
+
+test("simulator worker without target configuration leaves approved work pending instead of cancelling it", { skip: !databaseUrl }, async () => {
+  await queuedProviderFixture(async ({ queue, drain, state, ready }) => {
+    await queue();
+    assert.deepEqual(await drain(undefined, new ProviderTargetRegistry(undefined)), { resolved: 0, pending: 1, lostLease: 0 });
+    assert.deepEqual(await state(), { status: "reserved", reserved_budget_minor: "100", spent_budget_minor: "0" });
+    await ready();
+    assert.equal((await drain()).resolved, 1);
+    assert.equal((await state()).status, "succeeded");
+  });
+});
+
+test("simulator logout-all before submission cancels queued work and releases the allowance", { skip: !databaseUrl }, async () => {
+  await queuedProviderFixture(async ({ queue, drain, state, pool }) => {
+    await queue(); await pool.query("UPDATE users SET auth_version=auth_version+1 WHERE user_id=$1", [principal.userId]);
+    assert.equal((await drain()).resolved, 1);
+    assert.deepEqual(await state(), { status: "cancelled", reserved_budget_minor: "0", spent_budget_minor: "0" });
+    assert.equal((await pool.query("SELECT count(*) FROM rail_simulator_effects")).rows[0].count, "0");
+  });
+});
+
+test("Stripe declined payments are cancelled after the waiting window and release allowance only once confirmed", { skip: !databaseUrl }, async () => {
+  await stripeQueuedFixture(async ({ drain, queue, ready, state, adapter, client, strict, owner, agent, proposal, creates }) => {
+    await queue(); await drain(); await ready();
+    assert.equal((await drain()).pending, 1);
+    assert.deepEqual(await state(), { status: "requires_owner_action", reserved_budget_minor: "100", spent_budget_minor: "0" });
+    const confirmed = client.paymentIntents.cancel;
+    client.paymentIntents.cancel = async () => { throw new Error("mock_cancel_unavailable"); };
+    await ready(); assert.equal((await drain(adapter(), { abandonAfterMs: 1 })).pending, 1);
+    assert.equal((await state()).reserved_budget_minor, "100");
+    client.paymentIntents.cancel = confirmed;
+    await ready(); assert.equal((await drain(adapter(), { abandonAfterMs: 1 })).resolved, 1);
+    assert.deepEqual(await state(), { status: "cancelled", reserved_budget_minor: "0", spent_budget_minor: "0" });
+    const evidence = await strict.readProviderOutcome(owner.walletId, agent.agentId, proposal.operationId, owner);
+    assert.equal(evidence.status, "verified"); assert.equal(evidence.receipt.assurance, "server_observed_stripe_test_api");
+    assert.equal(creates(), 1);
+  }, "declined");
 });

@@ -65,23 +65,26 @@ const terminal = (status: string) => ["succeeded", "failed", "cancelled"].includ
 const denied = (error: unknown) => error instanceof Error && ["PROVIDER_AUTHORITY_WITHDRAWN", "PROVIDER_AUTHORITY_UNAVAILABLE",
   "PROVIDER_AUTHORIZATION_EXPIRED", "PROVIDER_EXECUTION_CREDENTIAL_WITHDRAWN", "SIMULATOR_TARGET_REQUIRED"].includes(error.message) ||
   Boolean(error && typeof error === "object" && "code" in error &&
-    ["provider_target_denied", "provider_target_changed", "provider_targets_unavailable", "shared_budget_not_found", "shared_budget_inactive",
+    // An empty registry is missing configuration, not a revocation: leave the job pending.
+    ["provider_target_denied", "provider_target_changed", "shared_budget_not_found", "shared_budget_inactive",
       "shared_budget_currency_denied", "fresh_shared_budget_consent_required"].includes(String(error.code)));
 
 export interface PaymentProvider {
   readonly provider: "simulator" | "stripe";
   submit(payment: ProviderPayment): Promise<ProviderObservation>;
   lookup(payment: ProviderPayment): Promise<ProviderObservation | null>;
+  /** Optional: end a payment that is waiting for an action nobody can take. */
+  cancel?(payment: ProviderPayment): Promise<ProviderObservation>;
 }
 /** A finite provider-isolated batch. Unknown outcomes are lookup-only, never resubmitted. */
 export async function dispatchProviderBatch(pool: Pool, targets: ProviderTargetRegistry, adapter: PaymentProvider,
-  options: { batchSize?: number; leaseMs?: number; timeoutMs?: number; retryDelayMs?: number; evidence?: AgentEvidenceStore } = {}) {
+  options: { batchSize?: number; leaseMs?: number; timeoutMs?: number; retryDelayMs?: number; abandonAfterMs?: number; evidence?: AgentEvidenceStore } = {}) {
   const { evidence, ...timings } = options;
   if (!evidence) throw new Error("PROVIDER_OUTCOME_EVIDENCE_REQUIRED");
   if (!["simulator", "stripe"].includes(adapter.provider)) throw new Error("INVALID_PAYMENT_PROVIDER");
-  const policy = { batchSize: 10, leaseMs: 30000, timeoutMs: 5000, retryDelayMs: 1000, ...timings };
+  const policy = { batchSize: 10, leaseMs: 30000, timeoutMs: 5000, retryDelayMs: 1000, abandonAfterMs: 3600000, ...timings };
   if (Object.values(policy).some(value => !Number.isSafeInteger(value) || value < 1) || policy.batchSize > 100 ||
-      policy.leaseMs > 300000 || policy.timeoutMs >= policy.leaseMs) throw new Error("INVALID_PROVIDER_WORKER_POLICY");
+      policy.leaseMs > 300000 || policy.timeoutMs * 2 >= policy.leaseMs) throw new Error("INVALID_PROVIDER_WORKER_POLICY");
   const stats = { resolved: 0, pending: 0, lostLease: 0 };
   for (let index = 0; index < policy.batchSize; index++) {
     const lease = randomUUID();
@@ -153,13 +156,20 @@ export async function dispatchProviderBatch(pool: Pool, targets: ProviderTargetR
         if (hints.rows[0]) lookupPayment = { ...lookupPayment, providerRef: String(hints.rows[0].payment_intent_id) };
       }
       // No financial transaction is held during provider I/O.
-      let timer: ReturnType<typeof setTimeout> | undefined;
+      const bounded = async <T>(work: Promise<T>): Promise<T> => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          return await Promise.race([work, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("PROVIDER_TIMEOUT")), policy.timeoutMs); })]);
+        } finally { if (timer) clearTimeout(timer); }
+      };
       let observed: ProviderObservation | null = null;
-      try {
-        observed = await Promise.race([prepared.submit ? adapter.submit(prepared.payment) : adapter.lookup(lookupPayment),
-          new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("PROVIDER_TIMEOUT")), policy.timeoutMs); })]);
-      } catch { /* No response is not proof of failure. */ }
-      finally { if (timer) clearTimeout(timer); }
+      try { observed = await bounded(prepared.submit ? adapter.submit(prepared.payment) : adapter.lookup(lookupPayment)); }
+      catch { /* No response is not proof of failure. */ }
+      const submittedAt = prepared.payment.firstSubmissionAtMs;
+      if (observed?.status === "requires_owner_action" && adapter.cancel && submittedAt !== null && Date.now() - submittedAt >= policy.abandonAfterMs) {
+        try { observed = await bounded(adapter.cancel({ ...lookupPayment, providerRef: observed.providerRef })); }
+        catch { /* Unconfirmed cancellation keeps the hold; a later batch retries. */ }
+      }
       const finished = await transaction(pool, async client => {
         if (!await live(client)) return null;
         let payment = await readProviderPaymentInTransaction(client, identity.ownerWalletId, identity.operationId);

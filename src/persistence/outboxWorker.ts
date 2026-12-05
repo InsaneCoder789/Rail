@@ -16,6 +16,17 @@ export interface DeliveryPolicy {
 
 const defaults: DeliveryPolicy = { batchSize: 50, leaseMs: 30_000, maxAttempts: 5, retryDelayMs: 1000, deliveryTimeoutMs: 10_000 };
 
+/**
+ * Removes only delivered progress notifications. Payment completion events, control history,
+ * undelivered rows, dead letters and provider jobs are always retained.
+ */
+export async function pruneDeliveredEvents(pool: Pool, retentionDays: number): Promise<number> {
+  if (!Number.isSafeInteger(retentionDays) || retentionDays < 7 || retentionDays > 3650) throw new Error("INVALID_EVENT_RETENTION_DAYS");
+  const result = await pool.query(`DELETE FROM outbox WHERE work_kind = 'event' AND delivery_status = 'delivered'
+    AND type IN ('pipeline.stage', 'risk.shadow_assessed') AND delivered_at < clock_timestamp() - $1 * interval '1 day'`, [retentionDays]);
+  return result.rowCount ?? 0;
+}
+
 /** Event delivery only, never payment submission. Receivers must deduplicate deliveryId after a crash. */
 export async function dispatchOutboxBatch(
   pool: Pool,

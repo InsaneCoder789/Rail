@@ -1,13 +1,22 @@
 import type { Pool, PoolClient } from "pg";
 import { randomUUID } from "node:crypto";
 import type { PaymentAuthorization, StoredPaymentAuthorization } from "../domain/authorization.js";
-import type { PaymentTransaction } from "../domain/types.js";
+import type { PaymentActor, PaymentTransaction } from "../domain/types.js";
 import { PipelineError } from "../pipeline/errors.js";
 import { signAuthorization } from "../crypto/authorizationSigning.js";
 import { withTransactionSavepoint } from "../persistence/transaction.js";
 import type { WalletAuthentication } from "../server/types.js";
 
 const DEFAULT_AUTH_TTL_MS = 5 * 60 * 1000;
+/** Upper bound matches the default offline token lifetime, so queued payments can still reconcile. */
+export const MAX_AUTH_TTL_MS = 4 * 24 * 60 * 60 * 1000;
+
+export function actorFor(authentication?: WalletAuthentication): PaymentActor {
+  if (!authentication) return { method: "trusted_library" };
+  return authentication.method === "owner_jwt"
+    ? { method: "owner_jwt", userId: authentication.userId, authVersion: authentication.authVersion }
+    : { method: "wallet_api_key", keyFingerprint: authentication.apiKeyHash.slice(0, 16) };
+}
 
 export async function assertWalletNotRecovering(client: PoolClient, walletId: string): Promise<void> {
   const user = await client.query("SELECT owner_recovery_pending FROM users WHERE wallet_id=$1 FOR SHARE", [walletId]);
@@ -58,7 +67,7 @@ export async function reserveFunds(client: PoolClient, walletId: string, amount:
   );
 
   if (res.rowCount === 0) {
-    throw new Error("INSUFFICIENT_FUNDS");
+    throw new PipelineError("INSUFFICIENT_FUNDS", "INSUFFICIENT_FUNDS");
   }
 }
 
@@ -103,8 +112,13 @@ export async function creditWallet(client: PoolClient, walletId: string, amount:
   );
 
   if (res.rowCount === 0) {
-    throw new Error("WALLET_NOT_FOUND");
+    throw new PipelineError("WALLET_NOT_FOUND", "WALLET_NOT_FOUND");
   }
+}
+
+/** node-postgres returns Date objects; stringifying one first would drop its milliseconds. */
+function isoTime(value: unknown): string {
+  return (value instanceof Date ? value : new Date(String(value))).toISOString();
 }
 
 function mapStoredAuthorization(row: Record<string, unknown>): StoredPaymentAuthorization {
@@ -115,12 +129,12 @@ function mapStoredAuthorization(row: Record<string, unknown>): StoredPaymentAuth
     receiverWalletId: String(row.receiver_wallet_id),
     amountMinor: Number(row.amount_minor),
     currency: String(row.currency),
-    createdAt: new Date(String(row.created_at)).toISOString(),
-    expiresAt: new Date(String(row.expires_at)).toISOString(),
+    createdAt: isoTime(row.created_at),
+    expiresAt: isoTime(row.expires_at),
     signature: String(row.signature),
     status: String(row.status) as StoredPaymentAuthorization["status"],
-    usedAt: row.used_at ? new Date(String(row.used_at)).toISOString() : undefined,
-    releasedAt: row.released_at ? new Date(String(row.released_at)).toISOString() : undefined,
+    usedAt: row.used_at ? isoTime(row.used_at) : undefined,
+    releasedAt: row.released_at ? isoTime(row.released_at) : undefined,
   };
 }
 
@@ -237,7 +251,7 @@ export async function createAuthorization(input: AuthorizationInput, db: Pool, a
 }
 
 /** Trusted server composition only; no BEGIN, COMMIT or separate pool checkout. */
-export async function createAuthorizationInTransaction(value: AuthorizationInput, client: PoolClient, options: { cleanupExpired?: boolean; authentication?: WalletAuthentication } = {}): Promise<PaymentAuthorization> {
+export async function createAuthorizationInTransaction(value: AuthorizationInput, client: PoolClient, options: { cleanupExpired?: boolean; authentication?: WalletAuthentication; actor?: PaymentActor } = {}): Promise<PaymentAuthorization> {
   const input = { ...value };
   validateMoney(input.amountMinor, input.currency);
   for (const [id, minimum] of [[input.txId, 8], [input.senderWalletId, 3], [input.receiverWalletId, 3]] as const) {
@@ -247,7 +261,7 @@ export async function createAuthorizationInTransaction(value: AuthorizationInput
   }
   if (input.senderWalletId === input.receiverWalletId) throw new PipelineError("SELF_TRANSFER", "SELF_TRANSFER");
   const ttlMs = input.ttlMs ?? DEFAULT_AUTH_TTL_MS;
-  if (!Number.isSafeInteger(ttlMs) || ttlMs < 1000 || ttlMs > 30 * 60 * 1000) throw new PipelineError("INVALID_TRANSACTION", "INVALID_TRANSACTION");
+  if (!Number.isSafeInteger(ttlMs) || ttlMs < 1000 || ttlMs > MAX_AUTH_TTL_MS) throw new PipelineError("INVALID_TRANSACTION", "INVALID_TRANSACTION");
   const secret = process.env.RAIL_SIGNING_SECRET ?? "";
 
   if (!secret) {
@@ -282,6 +296,15 @@ export async function createAuthorizationInTransaction(value: AuthorizationInput
       return current;
     }
 
+    // Refuse holds that could never execute. Wallet currency is immutable, so no extra lock is needed.
+    const wallets = await client.query("SELECT wallet_id, currency FROM wallets WHERE wallet_id = ANY($1::text[])",
+      [[input.senderWalletId, input.receiverWalletId]]);
+    const currencyOf = (id: string) => wallets.rows.find(row => row.wallet_id === id)?.currency;
+    if (currencyOf(input.receiverWalletId) === undefined) throw new PipelineError("RECEIVER_NOT_FOUND", "RECEIVER_NOT_FOUND");
+    if (currencyOf(input.receiverWalletId) !== input.currency || (currencyOf(input.senderWalletId) ?? input.currency) !== input.currency) {
+      throw new PipelineError("WALLET_CURRENCY_MISMATCH", "WALLET_CURRENCY_MISMATCH");
+    }
+
     await reserveFunds(client, input.senderWalletId, input.amountMinor, input.currency);
 
     const time = await client.query("WITH timestamp AS (SELECT clock_timestamp() AS now) SELECT now AS created_at, now + $1 * interval '1 millisecond' AS expires_at FROM timestamp", [ttlMs]);
@@ -313,8 +336,9 @@ export async function createAuthorizationInTransaction(value: AuthorizationInput
          status,
          signature,
          created_at,
-         expires_at
-       ) VALUES ($1, $2, $3, $4, $5, $6, 'issued', $7, $8::timestamptz, $9::timestamptz)`,
+         expires_at,
+         actor
+       ) VALUES ($1, $2, $3, $4, $5, $6, 'issued', $7, $8::timestamptz, $9::timestamptz, $10::jsonb)`,
       [
         auth.authId,
         auth.txId,
@@ -325,6 +349,7 @@ export async function createAuthorizationInTransaction(value: AuthorizationInput
         auth.signature,
         auth.createdAt,
         auth.expiresAt,
+        JSON.stringify(options.actor ?? actorFor(options.authentication)),
       ],
     );
 

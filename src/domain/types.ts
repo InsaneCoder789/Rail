@@ -22,6 +22,14 @@ export interface PaymentTransaction {
   readonly createdAt: string;
 }
 
+/** Who asked for a financial action. Identifiers only: never tokens or key material. */
+export type PaymentActor =
+  | { readonly method: "owner_jwt"; readonly userId: string; readonly authVersion: number }
+  | { readonly method: "wallet_api_key"; readonly keyFingerprint: string }
+  | { readonly method: "offline_sync_service"; readonly deviceId: string }
+  | { readonly method: "agent_intent"; readonly agentId: string; readonly credentialId: string }
+  | { readonly method: "trusted_library" };
+
 export interface PipelineResult {
   readonly status: "accepted" | "rejected";
   readonly reason?: string;

@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from "pg";
 import type { PaymentTransaction } from "../domain/types.js";
 import { canonicalTransactionPayload } from "../crypto/transactionSigning.js";
 import { validateTokenIssue, validSpendAmount, validSpendIdentity, type IssuedOfflineToken, type IssueOfflineTokenInput, type IOfflineTokenStore } from "../rail/offlineTokenStore.js";
+import { PipelineError } from "../pipeline/errors.js";
 import { assertWalletNotRecovering } from "../stages/authorizationStage.js";
 
 function mapRow(row: Record<string, unknown>): IssuedOfflineToken {
@@ -29,6 +30,8 @@ export class PostgresOfflineTokenStore implements IOfflineTokenStore {
     client.on("error", onError);
     try {
       await client.query("BEGIN");
+      await client.query("SET LOCAL lock_timeout = '5s'");
+      await client.query("SET LOCAL statement_timeout = '15s'");
       const result = await work(client);
       await client.query("COMMIT");
       return result;
@@ -50,6 +53,9 @@ export class PostgresOfflineTokenStore implements IOfflineTokenStore {
     const currency = input.currency ?? "INR";
     await this.transaction(undefined, async client => {
       await assertWalletNotRecovering(client, input.walletId);
+      const wallet = await client.query("SELECT currency FROM wallets WHERE wallet_id = $1", [input.walletId]);
+      if (!wallet.rowCount) throw new PipelineError("WALLET_NOT_FOUND", "WALLET_NOT_FOUND");
+      if (wallet.rows[0].currency !== currency) throw new PipelineError("currency_mismatch", "currency_mismatch");
       await client.query(`INSERT INTO rail_offline_tokens
         (token_id, wallet_id, device_id, amount_cap_minor, remaining_minor, currency, issued_at_ms, expires_at_ms)
         VALUES ($1,$2,$3,$4,$4,$5,$6,$7)`, [tokenId, input.walletId, input.deviceId, input.amountCapMinor, currency, issuedAtMs, expiresAtMs]);
@@ -80,7 +86,8 @@ export class PostgresOfflineTokenStore implements IOfflineTokenStore {
       const hash = fingerprint(txn);
       if (spend && spend.request_fingerprint !== hash) return { ok: false, reason: "offline_spend_mismatch" };
       if (spend && spend.status !== "rolled_back") return { ok: true };
-      if (Date.now() >= token.expiresAtMs) return { ok: false, reason: "token_expired" };
+      const clock = await client.query("SELECT clock_timestamp() AS now");
+      if (new Date(clock.rows[0].now).getTime() >= token.expiresAtMs) return { ok: false, reason: "token_expired" };
       if (txn.amountMinor > token.remainingMinor) return { ok: false, reason: "insufficient_token_headroom" };
       await client.query("UPDATE rail_offline_tokens SET remaining_minor = remaining_minor - $2 WHERE token_id = $1", [token.tokenId, txn.amountMinor]);
       await client.query(`INSERT INTO rail_offline_spends (tx_id, token_id, request_fingerprint, amount_minor, status)

@@ -29,7 +29,13 @@ const SCRIPT = String.raw`
   const requests = new Set();
   const message = (text, error = false) => { el('message').textContent = text; el('message').dataset.error = String(error); };
   const ensure = expected => { if (expected !== epoch) throw new Error('session_cleared'); };
-  const money = (amount, currency) => new Intl.NumberFormat('en-IN', { style: 'currency', currency }).format(amount / 100);
+  const money = (amount, currency) => {
+    const format = new Intl.NumberFormat('en-IN', { style: 'currency', currency });
+    return format.format(amount / 10 ** format.resolvedOptions().maximumFractionDigits);
+  };
+  const checkoutDetail = value => !value.checkout ? 'None supplied' : '\nQuote: ' + value.checkout.quoteId + ' / version ' + value.checkout.quoteVersion +
+    '\nSubtotal: ' + money(value.checkout.subtotalMinor, value.currency) + '\nFee: ' + money(value.checkout.feeMinor, value.currency) +
+    '\nQuote expires: ' + value.checkout.expiresAt + '\nQuote assurance: ' + value.quoteAssurance;
   const selectedBudget = () => budgets.find(item => item.budgetId === el('budget').value);
   const endpoint = (agentId, intentId, action) => '/v2/agents/' + encodeURIComponent(agentId) + '/intents/' + encodeURIComponent(intentId) + '/' + action;
   function sync() {
@@ -142,7 +148,7 @@ const SCRIPT = String.raw`
     el('receipt').textContent = '';
     if (!reviewed) return;
     el('review-detail').textContent = 'Recipient: ' + reviewed.receiverWalletId + '\nAmount: ' + money(reviewed.amountMinor, reviewed.currency) +
-      '\nAgent: ' + reviewed.agentId + '\nShared budget: ' + (reviewed.sharedBudgetId || 'No shared envelope') + '\nStatus: ' + reviewed.status + '\nDeadline: ' + reviewed.expiresAt;
+      '\nAgent: ' + reviewed.agentId + '\nShared budget: ' + (reviewed.sharedBudgetId || 'No shared envelope') + '\nStatus: ' + reviewed.status + '\nDeadline: ' + reviewed.expiresAt + '\nCheckout: ' + checkoutDetail(reviewed);
     el('fingerprint').textContent = reviewed.requestFingerprint;
   }
   const providerPath = payment => '/v2/agents/' + encodeURIComponent(payment.agentId) + '/provider-payments/' + encodeURIComponent(payment.operationId);

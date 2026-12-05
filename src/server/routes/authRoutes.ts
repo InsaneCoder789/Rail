@@ -6,6 +6,8 @@ import { RequestError, applyRateLimit, applyIdentityRateLimit, json, readAndPars
 import type { ServerContext } from "../types.js";
 import { isSafeText, isRecord } from "../validation.js";
 
+let unknownUserHash: Promise<string> | undefined;
+
 export async function handleAuthRoutes(
   req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -102,6 +104,8 @@ export async function handleAuthRoutes(
     );
 
     if (resDb.rowCount === 0) {
+      // Spend the same hashing work so response time does not reveal whether the account exists.
+      await bcrypt.compare(body.password, await (unknownUserHash ??= bcrypt.hash("rail_unknown_user", 10)));
       throw new RequestError(401, "invalid_credentials", "invalid credentials");
     }
 

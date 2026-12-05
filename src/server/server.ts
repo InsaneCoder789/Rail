@@ -19,7 +19,7 @@ import { PaymentPipelineEngine } from "../pipeline/engine.js";
 import { consoleTracer } from "../pipeline/tracing.js";
 import { PostgresIdempotencyStore } from "../persistence/postgresIdempotency.js";
 import { PostgresOfflineTokenStore } from "../persistence/postgresOfflineTokenStore.js";
-import { PostgresRateLimiter } from "../persistence/postgresRateLimiter.js";
+import { PostgresRateLimiter, pruneRateLimitBuckets } from "../persistence/postgresRateLimiter.js";
 import { ensureOutboxSchema, runMigrations } from "../persistence/migrate.js";
 import { createPool } from "../persistence/postgresPool.js";
 import { buildHardenedPaymentPipeline } from "../stages/paymentPipeline.js";
@@ -97,6 +97,9 @@ export async function createServerContext(options: {
     setInterval(() => {
       void releaseExpiredAuthorizations(sweepPool).catch((err) => {
         console.error("authorization_sweep_failed", err);
+      });
+      void pruneRateLimitBuckets(sweepPool).catch((err) => {
+        console.error("rate_limit_prune_failed", err);
       });
     }, config.authSweepIntervalMs).unref();
   }

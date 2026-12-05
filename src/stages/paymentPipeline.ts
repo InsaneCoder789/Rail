@@ -63,7 +63,7 @@ function transferAndLedger(tokenStore?: IOfflineTokenStore, riskModel?: Logistic
     if (ledger.rowCount) {
       const execution = await client.query(
         "SELECT idempotency_key, request_fingerprint, result_json FROM rail_payment_executions WHERE tx_id = $1", [txn.txId]);
-      if (execution.rows[0]?.idempotency_key !== txn.idempotencyKey || execution.rows[0]?.request_fingerprint !== fingerprint) {
+      if (execution.rows[0]?.idempotency_key !== (ctx.state.idempotencyKey ?? txn.idempotencyKey) || execution.rows[0]?.request_fingerprint !== fingerprint) {
         throw new PipelineError("PAYMENT_ALREADY_EXECUTED", "PAYMENT_ALREADY_EXECUTED");
       }
       await verifyCommittedAuthorization(client, txn);
@@ -97,9 +97,10 @@ function transferAndLedger(tokenStore?: IOfflineTokenStore, riskModel?: Logistic
     if (txn.channel !== "online") await tokenStore!.finalizeOfflineSpend(txn, client);
     const result = { status: "accepted" as const, ledgerEntryId: `leg_${txn.txId}` };
     await client.query(
-      `INSERT INTO rail_payment_executions (tx_id, idempotency_key, request_fingerprint, result_json, evidence_required, risk_required, risk_protection_required)
-       VALUES ($1, $2, $3, $4::jsonb, $5, TRUE, $6)`, [txn.txId, txn.idempotencyKey, fingerprint, JSON.stringify(result),
-        ctx.state.requireEvidence === true, Boolean(protection) || ctx.state.requireRiskProtection === true]);
+      `INSERT INTO rail_payment_executions (tx_id, idempotency_key, request_fingerprint, result_json, evidence_required, risk_required, risk_protection_required, actor)
+       VALUES ($1, $2, $3, $4::jsonb, $5, TRUE, $6, $7::jsonb)`, [txn.txId, ctx.state.idempotencyKey ?? txn.idempotencyKey, fingerprint, JSON.stringify(result),
+        ctx.state.requireEvidence === true, Boolean(protection) || ctx.state.requireRiskProtection === true,
+        ctx.state.actor ? JSON.stringify(ctx.state.actor) : null]);
     ctx.outbox.append({ type: "payments.ledger_posted", payload: {
       txId: txn.txId, amountMinor: txn.amountMinor, currency: txn.currency, channel: txn.channel,
       offline: txn.channel !== "online", senderWalletId: txn.senderWalletId, receiverWalletId: txn.receiverWalletId,

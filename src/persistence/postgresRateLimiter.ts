@@ -1,6 +1,12 @@
 import type { Pool } from "pg";
 import type { RateLimiter } from "../server/http.js";
 
+/** Windows are 32-bit milliseconds (under 25 days), so month-old buckets can never still apply. */
+export async function pruneRateLimitBuckets(pool: Pool): Promise<number> {
+  const result = await pool.query("DELETE FROM rail_rate_limit_buckets WHERE window_started_at < clock_timestamp() - interval '31 days'");
+  return result.rowCount ?? 0;
+}
+
 export class PostgresRateLimiter implements RateLimiter {
   constructor(private readonly pool: Pool) {}
 
@@ -36,7 +42,7 @@ export class PostgresRateLimiter implements RateLimiter {
       const clock = await client.query("SELECT clock_timestamp() AS now");
       const now = new Date(clock.rows[0].now).getTime();
       const row = result.rows[0] as { window_started_at: string; hit_count: number } | undefined;
-      const elapsed = row ? now - Date.parse(row.window_started_at) : windowMs;
+      const elapsed = row ? now - new Date(row.window_started_at).getTime() : windowMs;
       let hitCount = row?.hit_count ?? 0;
       let windowStartedAt = row ? new Date(row.window_started_at).getTime() : now;
 

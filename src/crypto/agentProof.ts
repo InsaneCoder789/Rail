@@ -6,6 +6,8 @@ import { assertEd25519PublicKey } from "./transactionSigning.js";
 const RANDOM_256 = /^[A-Za-z0-9_-]{43}$/;
 const MAX_PROOF_BYTES = 8192;
 const MAX_AGE_SECONDS = 30;
+/** Tolerated agent clock lead. Single-use server nonces still bound replay. */
+const MAX_FUTURE_SECONDS = 5;
 
 function denied(): never {
   throw new RequestError(401, "invalid_agent_proof", "invalid agent proof");
@@ -104,7 +106,7 @@ export function verifyAgentProof(proof: unknown, request: AgentProofRequest): Ve
     if (claims.htm !== request.method || claims.htu !== request.url || claims.nonce !== request.nonce ||
         typeof claims.jti !== "string" || !RANDOM_256.test(claims.jti) || decode(claims.jti, 32).length !== 32 ||
         typeof claims.iat !== "number" || !Number.isSafeInteger(claims.iat) || claims.iat < 0 ||
-        claims.iat > request.nowSeconds || request.nowSeconds - claims.iat > MAX_AGE_SECONDS ||
+        claims.iat > request.nowSeconds + MAX_FUTURE_SECONDS || request.nowSeconds - claims.iat > MAX_AGE_SECONDS ||
         claims.ath !== createHash("sha256").update(request.accessToken).digest("base64url") ||
         claims.rail_body_sha256 !== bodyDigest) denied();
     const publicKey = createPublicKey({ key: { ...key }, format: "jwk" });

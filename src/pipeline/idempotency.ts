@@ -5,8 +5,11 @@ import { PipelineError } from "./errors.js";
 export interface DedupeOptions {
   readonly legacyFingerprint?: string;
   readonly validateLegacy?: (client: PoolClient) => Promise<void>;
+  /** Wallet that owns the key. Durable stores keep each wallet's keys separate. */
+  readonly ownerWalletId?: string;
 }
-export type IdempotencyWork = (client?: PoolClient) => Promise<PipelineResult>;
+/** storageKey is the name under which a durable store records this execution. */
+export type IdempotencyWork = (client?: PoolClient, storageKey?: string) => Promise<PipelineResult>;
 
 type RecordState =
   | { status: "inflight"; fingerprint: string; promise: Promise<PipelineResult> }

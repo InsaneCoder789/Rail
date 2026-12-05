@@ -137,6 +137,20 @@ export class StripeTestProvider {
     } catch { return failure("STRIPE_LOOKUP_UNAVAILABLE"); }
   }
 
+  /**
+   * Rail has no way for an owner to complete a declined or challenged off-session payment, so
+   * cancel it at Stripe. Only a confirmed cancellation releases allowance.
+   */
+  async cancel(payment: ProviderPayment): Promise<ProviderObservation> {
+    this.binding(payment);
+    if (!id(payment.providerRef, "pi")) failure("STRIPE_OBSERVATION_MISMATCH");
+    await this.requireAccount();
+    try {
+      return this.normalize(payment, await this.client.paymentIntents.cancel(payment.providerRef!, {},
+        { idempotencyKey: `${payment.idempotencyKey}_cancel` }));
+    } catch { return failure("STRIPE_CANCELLATION_UNCONFIRMED"); }
+  }
+
   /** Signature verification only. The eventual handler must deduplicate and retrieve current state. */
   verifyWebhook(rawBody: Buffer, signature: unknown, webhookSecret: string) {
     return verifyStripeTestWebhook(rawBody, signature, webhookSecret);

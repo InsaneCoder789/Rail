@@ -11,9 +11,5 @@ export function createPool(connectionString: string, max = 20): Pool {
   pool.on("error", (err) => {
     console.error("[DB POOL ERROR]", err);
   });
-  pool.on("connect", () => {
-    console.log("[DB] New client connected");
-  });
-
   return pool;
 }

@@ -4,7 +4,11 @@ import { createServerContext, handleRequest } from "../src/server/server.js";
 let contextPromise: ReturnType<typeof createServerContext> | undefined;
 
 function getContext(): ReturnType<typeof createServerContext> {
-  contextPromise ??= createServerContext();
+  // A failed start must not be cached for the lifetime of the instance.
+  contextPromise ??= createServerContext().catch((error: unknown) => {
+    contextPromise = undefined;
+    throw error;
+  });
   return contextPromise;
 }
 

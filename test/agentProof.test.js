@@ -59,10 +59,11 @@ test("agent proof binds method, origin, path, nonce, access token and exact body
 });
 
 test("agent proof rejects future, stale, fractional and malformed claims", () => {
-  for (const change of [{ iat: request.nowSeconds + 1 }, { iat: request.nowSeconds - 31 }, { iat: -1 },
+  for (const change of [{ iat: request.nowSeconds + 6 }, { iat: request.nowSeconds - 31 }, { iat: -1 },
     { iat: 1.5 }, { iat: "1800000000" }, { jti: "short" }, { nonce: "short" }, { htm: "post" },
     { ath: "bad" }, { rail_body_sha256: "bad" }, { extra: true }]) deny(() => verifyAgentProof(signed(change), request));
   assert.equal(verifyAgentProof(signed({ iat: request.nowSeconds - 30 }), request).issuedAt, request.nowSeconds - 30);
+  assert.equal(verifyAgentProof(signed({ iat: request.nowSeconds + 5 }), request).issuedAt, request.nowSeconds + 5);
 });
 
 test("agent proof refuses private keys, algorithm confusion and attacker signing keys", () => {

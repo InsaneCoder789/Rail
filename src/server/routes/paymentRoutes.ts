@@ -2,8 +2,8 @@ import http from "node:http";
 import type { PaymentAuthorization } from "../../domain/authorization.js";
 import type { PaymentTransaction } from "../../domain/types.js";
 import { processSyncBatch } from "../../rail/syncBatch.js";
-import { createAuthorization, getAuthorizationById } from "../../stages/authorizationStage.js";
-import { RequestError, applyRateLimit, applyIdentityRateLimit, json, readAndParseJson, requireJsonContentType, toErrorResponse } from "../http.js";
+import { MAX_AUTH_TTL_MS, createAuthorization, getAuthorizationById } from "../../stages/authorizationStage.js";
+import { RequestError, applyRateLimit, applyIdentityRateLimit, json, readAndParseJson, requireJsonContentType } from "../http.js";
 import type { ServerContext, WalletAuthentication } from "../types.js";
 import { readBehaviourObservation } from "../../risk/behaviourRisk.js";
 import {
@@ -16,6 +16,14 @@ import {
   isValidAmountMinor,
   toPaymentTransaction,
 } from "../validation.js";
+
+/** Identifiers Rail generates for agent payments; callers must not claim them first. */
+function assertUnreserved(txId: unknown, idempotencyKey?: unknown): void {
+  if ((typeof txId === "string" && txId.startsWith("rail_agent:")) ||
+      (typeof idempotencyKey === "string" && /^rail_(agent_intent|wallet):/.test(idempotencyKey))) {
+    throw new RequestError(422, "reserved_identifier", "identifier prefix is reserved");
+  }
+}
 
 function resolveAuthorizationReference(body: Record<string, unknown>): {
   authorizationId?: string;
@@ -195,6 +203,13 @@ export async function handlePaymentRoutes(
       throw new RequestError(403, "identity_mismatch", "sender does not match auth");
     }
 
+    assertUnreserved(body.txId);
+    const ttlSeconds = body.ttlSeconds;
+    if (ttlSeconds !== undefined && (typeof ttlSeconds !== "number" || !Number.isSafeInteger(ttlSeconds) ||
+        ttlSeconds < 60 || ttlSeconds * 1000 > MAX_AUTH_TTL_MS)) {
+      throw new RequestError(422, "invalid_body", "invalid authorization lifetime", `ttlSeconds must be 60-${MAX_AUTH_TTL_MS / 1000}`);
+    }
+
     if (!context.pool) throw new RequestError(503, "database_required", "payment persistence unavailable");
     const authorization = await createAuthorization({
       txId: body.txId as string,
@@ -202,6 +217,7 @@ export async function handlePaymentRoutes(
       receiverWalletId: body.receiverWalletId as string,
       amountMinor: body.amountMinor as number,
       currency: body.currency as string,
+      ...(ttlSeconds === undefined ? {} : { ttlMs: (ttlSeconds as number) * 1000 }),
     }, context.pool, authentication);
 
     json(res, 200, { authorization });
@@ -266,6 +282,7 @@ export async function handlePaymentRoutes(
       throw new RequestError(403, "identity_mismatch", "sender does not match auth");
     }
 
+    assertUnreserved(txn.txId, txn.idempotencyKey);
     await prepareAuthorizedTransaction(txn, context);
     if (providedAuthorization) {
       if (!context.pool) throw new RequestError(503, "database_required", "payment persistence unavailable");
@@ -299,6 +316,7 @@ export async function handlePaymentRoutes(
       });
       return true;
     }
+    // Malformed batches are rejected whole, before any item can move money.
     const txns: PaymentTransaction[] = [];
     for (const item of parsed.transactions) {
       if (!isPaymentTransaction(item)) {
@@ -328,22 +346,12 @@ export async function handlePaymentRoutes(
         });
         return true;
       }
-
-      try {
-        await prepareAuthorizedTransaction(txn, context);
-      } catch (err) {
-        const mapped = toErrorResponse(err, context.config.exposeInternalErrors);
-        json(res, mapped.status, {
-          ...mapped.body,
-          txId: txn.txId,
-        });
-        return true;
-      }
-
+      assertUnreserved(txn.txId, txn.idempotencyKey);
       txns.push(txn);
     }
 
-    const results = await processSyncBatch(context.engine, txns);
+    // An unusable authorization fails only its own item.
+    const results = await processSyncBatch(context.engine, txns, txn => prepareAuthorizedTransaction(txn, context));
     json(res, 200, { deviceId: parsed.deviceId, results });
     return true;
   }

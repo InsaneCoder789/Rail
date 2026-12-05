@@ -1012,6 +1012,57 @@ DROP TRIGGER IF EXISTS rail_wallet_baseline_capture ON wallets;
 CREATE TRIGGER rail_wallet_baseline_capture BEFORE INSERT OR UPDATE ON wallets
   FOR EACH ROW EXECUTE FUNCTION rail_wallet_baseline();
 
+ALTER TABLE rail_payment_executions ADD COLUMN IF NOT EXISTS actor JSONB;
+ALTER TABLE authorizations ADD COLUMN IF NOT EXISTS actor JSONB;
+CREATE OR REPLACE FUNCTION rail_protect_authorization_actor() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.actor IS DISTINCT FROM OLD.actor THEN
+    RAISE EXCEPTION 'authorization_actor_is_immutable' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS rail_authorization_actor_immutable ON authorizations;
+CREATE TRIGGER rail_authorization_actor_immutable BEFORE UPDATE ON authorizations
+  FOR EACH ROW EXECUTE FUNCTION rail_protect_authorization_actor();
+
+-- Running ledger totals keep commit checks independent of history length. The ledger is
+-- append-only, so totals only ever advance; reconciliation still re-sums every posting.
+CREATE INDEX IF NOT EXISTS idx_authorizations_issued ON authorizations(sender_wallet_id) WHERE status = 'issued';
+DO $$ BEGIN
+  IF to_regclass(format('%I.rail_wallet_totals', current_schema())) IS NULL THEN
+    LOCK TABLE ledger_entries IN SHARE MODE;
+    CREATE TABLE rail_wallet_totals (
+      wallet_id TEXT NOT NULL, currency TEXT NOT NULL, movement NUMERIC NOT NULL,
+      PRIMARY KEY (wallet_id, currency)
+    );
+    INSERT INTO rail_wallet_totals(wallet_id, currency, movement)
+      SELECT wallet_id, currency, SUM(CASE entry_type WHEN 'credit' THEN amount_minor ELSE -amount_minor END)
+      FROM ledger_entries GROUP BY wallet_id, currency;
+  END IF;
+END $$;
+CREATE OR REPLACE FUNCTION rail_accumulate_wallet_total() RETURNS TRIGGER
+LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+BEGIN
+  INSERT INTO rail_wallet_totals(wallet_id, currency, movement)
+    VALUES (NEW.wallet_id, NEW.currency, CASE NEW.entry_type WHEN 'credit' THEN NEW.amount_minor ELSE -NEW.amount_minor END)
+    ON CONFLICT (wallet_id, currency) DO UPDATE SET movement = rail_wallet_totals.movement + EXCLUDED.movement;
+  RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS rail_ledger_total ON ledger_entries;
+CREATE TRIGGER rail_ledger_total AFTER INSERT ON ledger_entries
+  FOR EACH ROW EXECUTE FUNCTION rail_accumulate_wallet_total();
+CREATE OR REPLACE FUNCTION rail_protect_wallet_total() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+  -- Depth 1 is a direct statement; legitimate writes arrive from the ledger trigger.
+  IF pg_trigger_depth() < 2 THEN
+    RAISE EXCEPTION 'wallet_totals_follow_the_ledger' USING ERRCODE = '23514';
+  END IF;
+  RETURN COALESCE(NEW, OLD);
+END $$;
+DROP TRIGGER IF EXISTS rail_wallet_total_protect ON rail_wallet_totals;
+CREATE TRIGGER rail_wallet_total_protect BEFORE INSERT OR UPDATE OR DELETE ON rail_wallet_totals
+  FOR EACH ROW EXECUTE FUNCTION rail_protect_wallet_total();
+
 CREATE OR REPLACE FUNCTION rail_assert_wallet(payment_wallet_id TEXT) RETURNS VOID
 LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
 DECLARE
@@ -1030,11 +1081,11 @@ BEGIN
   IF wallet_record.balance IS NULL OR wallet_record.reserved IS NULL OR wallet_record.balance < 0 OR wallet_record.reserved < 0 THEN
     RAISE EXCEPTION 'wallet_amount_invalid' USING ERRCODE = '23514';
   END IF;
-  IF EXISTS (SELECT 1 FROM ledger_entries WHERE wallet_id = payment_wallet_id AND currency <> wallet_record.currency) THEN
+  IF EXISTS (SELECT 1 FROM rail_wallet_totals WHERE wallet_id = payment_wallet_id AND currency <> wallet_record.currency) THEN
     RAISE EXCEPTION 'wallet_ledger_currency_mismatch' USING ERRCODE = '23514';
   END IF;
-  SELECT COALESCE(SUM(CASE entry_type WHEN 'credit' THEN amount_minor ELSE -amount_minor END), 0)
-    INTO movement FROM ledger_entries WHERE wallet_id = payment_wallet_id;
+  SELECT COALESCE(SUM(total.movement), 0) INTO movement
+    FROM rail_wallet_totals total WHERE total.wallet_id = payment_wallet_id;
   SELECT COALESCE(SUM(amount_minor), 0) INTO reservation FROM authorizations
     WHERE sender_wallet_id = payment_wallet_id AND status = 'issued';
   IF wallet_record.balance::numeric + wallet_record.reserved <> wallet_record.opening_balance_minor::numeric + movement
