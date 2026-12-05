@@ -21,6 +21,8 @@
     "authorizations:sweep": "npm run build && node dist/persistence/runAuthorizationSweep.js",
     "accounting:reconcile": "npm run build && node dist/persistence/runReconciliation.js",
     "demo": "npm run build && node dist/demo/runPayment.js",
+    "demo:reliability": "npm run build && node dist/demo/reliability.js",
+    "test:reliability": "npm run build && node --test test/paymentReliability.test.js",
     "demo:agent": "npm run build && node dist/demo/runAgentSimulator.js",
     "server": "npm run build && node dist/server/server.js"
   },
