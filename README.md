@@ -175,5 +175,6 @@ or a production security certification.
 
 ## License
 
-[GNU AGPL-3.0-only](LICENSE). Collaboration and use are subject to that license;
-the license covers the code, not exclusive ownership of a payment-system idea.
+Copyright (c) 2026 Rohan Chatterjee. **All rights reserved.** See [LICENSE](LICENSE).
+The source is visible for review, but no permission to use, copy, modify or
+distribute it is granted without written permission from the copyright holder.
