@@ -5,7 +5,7 @@
 **Let agents handle the task. Keep the owner in control of the payment.**
 
 [![Rail CI](https://github.com/InsaneCoder789/Rail/actions/workflows/ci.yml/badge.svg)](https://github.com/InsaneCoder789/Rail/actions/workflows/ci.yml)
-[![License: All rights reserved](https://img.shields.io/badge/License-All_rights_reserved-red.svg)](../LICENSE)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](../LICENSE)
 
 Rail is a payment control and execution backend for AI agents and people. Its central idea is simple: delegating a task should not mean handing over unrestricted financial authority. An agent may decide that an invoice needs paying or a purchase needs completing; the owner still defines who can be paid, how much can be spent, when permission expires and which requests need approval.
 
@@ -330,6 +330,6 @@ Historical accounting issues require reviewed evidence, not inferred opening bal
 
 ## License
 
-Copyright (c) 2026 Rohan Chatterjee. **All rights reserved.** See [LICENSE](../LICENSE). No permission to use, copy, modify or distribute the code is granted without written permission from the copyright holder.
+Licensed under the [Apache License, Version 2.0](../LICENSE).
 
 Rail is intended for learning, controlled demonstrations and architectural development. Do not treat its internal receipts or audit proofs as evidence of licensed real-money settlement.

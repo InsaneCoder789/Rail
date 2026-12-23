@@ -175,6 +175,4 @@ or a production security certification.
 
 ## License
 
-Copyright (c) 2026 Rohan Chatterjee. **All rights reserved.** See [LICENSE](LICENSE).
-The source is visible for review, but no permission to use, copy, modify or
-distribute it is granted without written permission from the copyright holder.
+Licensed under the [Apache License, Version 2.0](LICENSE).
